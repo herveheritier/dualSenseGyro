@@ -22,6 +22,76 @@ WebHID exige un **contexte sécurisé** : `http://localhost` ou HTTPS. Il foncti
 dans les navigateurs Chromium sur ordinateur ; Firefox et Safari ne l'exposent pas.
 Un accès au fichier en `file://` ne suffit pas en général.
 
+## Linux : si la manette ne s'ouvre pas
+
+Symptômes : après avoir cliqué **Connecter** et autorisé la manette dans la boîte de
+dialogue, la page affiche **« La manette est autorisée, mais le système n'a pas pu
+l'ouvrir (Failed to open the device.) »** ou **« Accès à la manette refusé »**.
+La manette marche pourtant en jeu normal.
+
+C'est presque toujours un problème de droits sur `/dev/hidraw*`. Le jeu standard
+passe par `/dev/input/event*`, mais WebHID ouvre un autre fichier, souvent réservé à
+`root` par défaut. Le message d'erreur du système est `Failed to open the device`.
+
+### Étapes de résolution (Fedora, Ubuntu, etc.)
+
+1. **Vérifier le fichier et ses droits.**
+
+   ```bash
+   ls -l /dev/hidraw*
+   for f in /sys/class/hidraw/hidraw*/device/uevent; do echo "$f"; grep -E "HID_NAME|HID_ID" "$f"; done
+   ```
+
+   Repérez la ligne `HID_NAME=DualSense Wireless Controller` et notez le numéro
+   `hidrawX` associé. Si le fichier est `crw------- root root`, seul `root` peut
+   l'ouvrir : passez à l'étape 2.
+
+   Note : `HID_ID` commençant par `0005` signifie Bluetooth, `0003` signifie USB.
+   La règle ci-dessous couvre les deux.
+
+2. **Installer la règle udev** (une seule fois, avec `sudo`) :
+
+   ```bash
+   sudo tee /etc/udev/rules.d/70-dualsense.rules >/dev/null <<'EOF'
+   # DualSense / DualSense Edge en USB
+   KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0ce6", MODE="0660", TAG+="uaccess"
+   KERNEL=="hidraw*", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0df2", MODE="0660", TAG+="uaccess"
+
+   # DualSense / DualSense Edge en Bluetooth (le parent n'est pas un périphérique USB)
+   KERNEL=="hidraw*", KERNELS=="*054C:0CE6*", MODE="0660", TAG+="uaccess"
+   KERNEL=="hidraw*", KERNELS=="*054C:0DF2*", MODE="0660", TAG+="uaccess"
+   EOF
+   sudo udevadm control --reload-rules
+   sudo udevadm trigger --subsystem-match=hidraw
+   sudo udevadm trigger --subsystem-match=usb
+   ```
+
+   Les règles Bluetooth sont indispensables : en Bluetooth, le fichier `hidraw`
+   n'a pas de parent USB, et la règle `ATTRS{idVendor}` ne s'applique pas.
+
+3. **Reconnecter la manette.** Débranchez-la puis rebranchez-la en USB, ou
+   éteignez-la (maintien du bouton PS environ 10 s) puis rallumez-la.
+
+4. **Vérifier.**
+
+   ```bash
+   ls -l /dev/hidraw*
+   getfacl /dev/hidraw* 2>/dev/null | grep -E "file:|$USER"
+   ```
+
+   Le `hidraw` de la manette doit afficher un `+` à la fin des droits, et `getfacl`
+   doit montrer `user:<votre_nom>:rw-`. Rechargez la page et cliquez **Connecter**.
+
+### Si l'erreur reste
+
+- **Navigateur en Snap ou Flatpak** : le bac à sable bloque souvent `/dev/hidraw`
+  même avec les bons droits. Utilisez un paquet classique (`.deb`, `.rpm`) ou
+  Google Chrome. Pour Flatpak : `flatpak override --user --device=all org.chromium.Chromium`.
+- **Autre programme** : fermez Steam, les outils de manette et les autres onglets
+  qui utilisent la manette, puis réessayez.
+- **Pilote noyau** : vérifiez `lsmod | grep playstation` et `dmesg | tail -30` après
+  rebranchement. Le noyau Linux 5.12 ou plus est nécessaire.
+
 ## Ce qui est lu
 
 | Famille | Détails |
