@@ -1,0 +1,252 @@
+# DualSense Lab — gyroscope et entrées WebHID, sans dépendance
+
+Briques JavaScript réutilisables pour lire le **gyroscope**, l'**accéléromètre** et
+**toutes les entrées** d'une manette Sony DualSense (ou DualSense Edge) dans un
+navigateur, via **WebHID**. Le tout sans bibliothèque externe, sans build et sans
+serveur applicatif. Une page de test WebGL est incluse.
+
+## Démarrage rapide
+
+```bash
+python3 -m http.server 8080
+# puis ouvrir http://localhost:8080 dans Chrome, Edge ou Opera (ordinateur)
+```
+
+- **Connecter** ouvre le sélecteur WebHID puis lit la manette (calibration incluse).
+- **Lancer la démo** fait tourner un simulateur de manette : la page est utilisable
+  sans matériel, y compris dans un navigateur sans WebHID.
+- **Recentrer** remet le cube à l'identité et mesure le biais gyro sur les 60
+  rapports suivants : gardez la manette immobile pendant cette fraction de seconde.
+
+WebHID exige un **contexte sécurisé** : `http://localhost` ou HTTPS. Il fonctionne
+dans les navigateurs Chromium sur ordinateur ; Firefox et Safari ne l'exposent pas.
+Un accès au fichier en `file://` ne suffit pas en général.
+
+## Ce qui est lu
+
+| Famille | Détails |
+| --- | --- |
+| Sticks | Gauche et droit, `x`/`y` normalisés dans `[-1, 1]` (Y vers le haut) et valeurs brutes 0–255 |
+| Gâchettes | L2 et R2 analogiques (0–255, `value` 0–1) et bits numériques `l2`/`r2` |
+| Boutons | Carré, croix, cercle, triangle, L1, R1, L3, R3, Créer, Options, PS, clic du pavé tactile, micro |
+| Croix directionnelle | Huit directions + relâchée, exposées en quatre booléens `up`, `down`, `left`, `right` |
+| DualSense Edge | `fnLeft`, `fnRight`, `paddleLeft`, `paddleRight` |
+| Pavé tactile | Deux points de contact : actif, identifiant, `x`/`y` bruts (1920 × 1080), `u`/`v` normalisés, horodatage tactile |
+| Gyroscope | Brut (`gyroRaw`), calibré en °/s (`gyro`), horodatage capteur |
+| Accéléromètre | Brut (`accelRaw`), calibré en g (`accel`) |
+| Statut | Batterie (niveau, charge, capacité estimée), casque, micro casque, micro coupé |
+
+Ne sont pas décodés : le flux audio du microphone, les retours d'état des effets de
+gâchettes et les commandes sortantes (LED, vibrations, gâchettes adaptatives, audio).
+Ce sont des sorties ou des statuts internes, pas des entrées de jeu.
+
+## Arborescence
+
+```text
+index.html, styles.css, app.js   Interface de test (mode WebHID + mode démo)
+webgl-view.js                    Cube WebGL d'exemple, alimenté par le quaternion
+src/
+  constants.js                   IDs, filtres WebHID, tailles, échelles nominales
+  report.js                      Analyse pure des trames et de la calibration, CRC32
+  motion.js                      Quaternion, intégration gyroscopique, matrice 4×4
+  processor.js                   Recentrage, pas de temps, état enrichi
+  dualsense.js                   Connexion WebHID, feature report 0x05, événements
+  simulator.js                   Générateur de rapports pour la démo et les tests
+  index.js                       Point d'entrée : exporte toutes les briques
+tests/                           Tests Node sans dépendance (node:test)
+```
+
+## Réutiliser dans un projet WebGL
+
+### 1. Avec WebHID : la voie la plus simple
+
+```js
+import {
+  DualSenseController,
+  requestDualSenseDevice,
+  quaternionToMat4,
+} from './src/index.js';
+
+const pad = new DualSenseController();
+
+pad.addEventListener('state', (event) => {
+  const { motion, orientation, buttons, sticks, triggers, touchpad, battery } = event.detail;
+
+  // motion.gyro  : { x, y, z } en °/s
+  // motion.accel : { x, y, z } en g
+  // orientation  : quaternion { x, y, z, w }
+  const modelMatrix = quaternionToMat4(orientation); // Float32Array colonne-major
+
+  // gl.uniformMatrix4fv(location, false, modelMatrix);
+});
+
+const device = await requestDualSenseDevice(); // à appeler depuis un clic
+if (device) await pad.open(device);
+
+// Plus tard
+pad.recenter(60); // recentre l'orientation et mesure le biais gyro
+await pad.close();
+```
+
+`DualSenseController` émet aussi `connect`, `disconnect` et `inputerror`
+(`detail = { error, reportId }`). `open()` lit le feature report de calibration
+`0x05` ; si cette lecture échoue, l'échelle nominale est utilisée et
+`controller.calibrationError` contient la cause.
+
+### 2. Sans WebHID : vos propres trames
+
+`DualSenseProcessor` ne dépend d'aucun transport. Il accepte exactement le format
+WebHID (`reportId` séparé, données sans l'octet d'identifiant) :
+
+```js
+import { DualSenseProcessor, REPORT_ID } from './src/index.js';
+
+const processor = new DualSenseProcessor();
+
+// data : Uint8Array de 63 octets (USB), 77 octets (Bluetooth 0x31) ou 9 octets (0x31 réduit)
+function onReport(reportId, data, nowMs) {
+  try {
+    const state = processor.process(reportId, data, nowMs);
+    if (state?.motion) {
+      // state.motion.gyro ( °/s ), state.motion.accel ( g ), state.orientation (quaternion)
+    }
+  } catch (error) {
+    // error.code : UNSUPPORTED_REPORT, UNSUPPORTED_LENGTH, CRC_MISMATCH...
+  }
+}
+```
+
+Pour un flux déjà complet (identifiant compris), utiliser
+`parseFullInputReport(bytes)`. Pour un besoin encore plus bas niveau, combiner
+`parseInputReport()` et `new MotionTracker()`.
+
+## État produit par `parseInputReport` / `DualSenseProcessor`
+
+```js
+{
+  transport: 'usb' | 'bluetooth' | 'bluetooth-lite',
+  reportId: 0x01 | 0x31,
+  sequence: 0..255 | null,            // compteur de trame
+  buttons: {
+    up, right, down, left,
+    square, cross, circle, triangle,
+    l1, r1, l2, r2, create, options, l3, r3,
+    ps, touchpad, mute,
+    fnLeft, fnRight, paddleLeft, paddleRight,
+  },                                  // 23 booléens
+  sticks: {
+    left:  { x, y, rawX, rawY },      // x, y dans [-1, 1] ; Y vers le haut
+    right: { x, y, rawX, rawY },
+  },
+  triggers: {
+    left:  { raw, value, pressed },   // raw 0..255, value 0..1
+    right: { raw, value, pressed },
+  },
+  touchpad: {
+    points: [
+      { active, id, x, y, u, v },     // x/y : 0..1920 / 0..1080 ; u/v : 0..1
+      { active, id, x, y, u, v },
+    ],
+    timestamp,
+  } | null,
+  motion: {
+    gyroRaw:  { x, y, z },            // counts int16
+    accelRaw: { x, y, z },
+    gyro:     { x, y, z },            // °/s (biais de recentrage retranché)
+    accel:    { x, y, z },            // g
+    timestampTicks,                   // horloge capteur, 3 ticks par µs
+    timestampUs,
+    dt,                               // secondes depuis le rapport précédent (processor)
+  } | null,
+  battery: {
+    raw, level, state, status, capacity, charging, full,
+  } | null,
+  audio: { headphones, microphone, muted } | null,
+  orientation: { x, y, z, w },        // ajouté par DualSenseProcessor (quaternion)
+}
+```
+
+En Bluetooth réduit (`bluetooth-lite`), `motion`, `touchpad`, `battery` et `audio`
+valent `null` : ce rapport de 10 octets ne contient que sticks, boutons, croix et
+gâchettes analogiques.
+
+## Comportement du gyroscope
+
+- **Axes** : `x` = tangage, `y` = lacet, `z` = roulis, dans le repère de la manette.
+  Les axes sont utilisés directement comme axes WebGL (X à droite, Y en haut, Z vers
+  l'observateur). Pour un autre repère, appliquer une rotation de base au quaternion.
+- **Calibration usine** : le feature report `0x05` est lu à l'ouverture. Les formules
+  sont celles de `hid-playstation` (Linux) :
+  - gyro : `°/s = raw × (speed_plus + speed_minus) / (|plus − bias| + |minus − bias|)` ;
+  - accel : `g = (raw − (plus − range/2)) × 2 / range`, avec `range = plus − minus`.
+  Un dénominateur nul ou une lecture impossible retombe sur l'échelle nominale
+  (`2048 / 32767` °/s par count, `4 / 32767` g par count).
+- **Biais et recentrage** : comme le pilote Linux, le biais gyro de la calibration
+  n'est pas retranché de chaque mesure. `processor.recenter(60)` mesure la moyenne
+  du gyro sur les prochains rapports et la retranche ensuite ; c'est la méthode à
+  privilégier pour un contrôle à la manette. `recenter(0)` remet seulement le biais
+  et l'orientation à zéro.
+- **Intégration** : `q ← q ⊗ Δq` avec `Δq = (axe × sin(|ω|·dt/2), cos(|ω|·dt/2))`,
+  où `ω` est en rad/s. Le pas de temps vient de l'horloge capteur (ticks de 1/3 µs,
+  gestion du rebouclage 32 bits) ; l'horaire d'arrivée sert de repli si elle saute.
+  Le pas est plafonné à 0,1 s par défaut (`maxStepSeconds`).
+- **Dérive** : l'orientation est intégrée par gyroscope seul, sans fusion avec
+  l'accéléromètre. Le lacet dérive donc lentement. Pour un suivi plus long, ajouter
+  un filtre complémentaire ou un magnétomètre dans votre projet.
+- **Limite du 60 Hz en démo** : le simulateur produit une trame par image
+  d'affichage ; la manette réelle en produit environ 250 à 500 par seconde.
+
+## Format HID et compatibilité
+
+| Rapport | Taille | Contenu |
+| --- | --- | --- |
+| USB `0x01` | 64 octets (ID compris) | Payload complet à partir de l'octet 1 |
+| Bluetooth `0x31` | 78 octets (ID compris) | En-tête à l'octet 1, payload à partir de l'octet 2, CRC32 aux octets 74–77 |
+| Bluetooth `0x01` réduit | 10 octets (ID compris) | Sticks, croix, boutons, gâchettes ; aucun capteur |
+| Feature `0x05` | 41 octets (ID compris) | Calibration usine |
+
+- WebHID fournit `event.reportId` et `event.data` **sans** l'octet d'identifiant ;
+  c'est le format attendu par `parseInputReport(reportId, data)`.
+- En Bluetooth, le CRC32 est calculé sur `[graine 0xA1, 0x31, octets 1..73]` et
+  stocké en little-endian. Une trame audio (bit 1 de l'octet de tête) est ignorée
+  et `parseInputReport` renvoie `null`.
+- Les manettes DualSense et DualSense Edge sont reconnues (`054c:0ce6` et
+  `054c:0df2`). Sur une DualSense standard, les quatre champs Edge restent `false`.
+- La lecture de la calibration `0x05` à l'ouverture demande aussi à la manette
+  Bluetooth de passer au rapport complet `0x31` (comportement documenté du firmware).
+  Si un modèle ou un adaptateur reste en rapport réduit, les sticks, boutons et
+  gâchettes fonctionnent, mais `motion`, `touchpad` et `battery` restent `null`.
+
+Références de protocole utilisées : `nondebug/dualsense`, `iamkaf/ds5-native`,
+`torvalds/linux` (`drivers/hid/hid-playstation.c`).
+
+## Tests
+
+```bash
+npm test
+# ou, sans npm :
+node --test tests/*.test.mjs
+```
+
+Node.js 20 ou plus est nécessaire (`node:test`, `EventTarget`, `CustomEvent`).
+Aucun paquet n'est installé. Les 27 tests couvrent :
+
+- l'analyse d'une capture USB neutre réelle et d'un rapport USB personnalisé ;
+- le d-pad, les 23 boutons, sticks, gâchettes, tactile, batterie et statut audio ;
+- le Bluetooth complet (CRC, trame audio, corruption) et le Bluetooth réduit ;
+- la calibration usine et ses replis ;
+- l'intégration gyroscopique, les matrices, le recentrage, le rebouclage d'horloge ;
+- le simulateur (couverture de toutes les entrées, normes physiques) ;
+- le contrôleur WebHID avec un périphérique factice (ouverture, calibration, flux,
+  erreurs, recentrage, déconnexion, repli sans calibration).
+
+## Limites de la page de test
+
+La page n'a pas été testée avec une vraie manette dans cet environnement : le flux
+WebHID réel dépend du navigateur, du firmware et du transport (USB ou Bluetooth).
+Le mode démo et les briques d'analyse sont couverts par les tests automatisés.
+
+Si l'aperçu WebGL fait durablement chuter la cadence (machine sans accélération
+graphique), la page coupe automatiquement le cube après environ une seconde et
+l'indique dans la zone 3D ; les valeurs des capteurs et les autres entrées
+continuent à se mettre à jour.

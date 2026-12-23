@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="DualSense Lab : lecture WebHID du gyroscope, de l'accéléromètre et de toutes les entrées d'une manette DualSense, sans bibliothèque externe."
+    />
+    <title>DualSense Lab · Gyroscope &amp; entrées WebHID</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#contenu">Aller au contenu</a>
+
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+              <circle cx="24" cy="24" r="16.5" stroke="currentColor" stroke-width="1.6" opacity=".55" />
+              <ellipse cx="24" cy="24" rx="16.5" ry="6.5" stroke="currentColor" stroke-width="1.6" transform="rotate(-28 24 24)" />
+              <ellipse cx="24" cy="24" rx="16.5" ry="6.5" stroke="currentColor" stroke-width="1.6" transform="rotate(32 24 24)" opacity=".7" />
+              <circle cx="24" cy="24" r="3.4" fill="currentColor" />
+            </svg>
+          </span>
+          <div>
+            <p class="eyebrow">Sonde WebHID · zéro dépendance</p>
+            <h1>DualSense Lab</h1>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <span class="pill pill-idle" id="conn-pill" role="status" aria-live="polite">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="conn-label">Déconnectée</span>
+          </span>
+          <button class="btn btn-ghost" id="btn-demo" type="button">Lancer la démo</button>
+          <button class="btn btn-primary" id="btn-connect" type="button">Connecter</button>
+        </div>
+      </header>
+
+      <main id="contenu">
+        <div class="notice notice-warning" id="browser-warning" hidden>
+          <strong>WebHID indisponible.</strong>
+          <span>
+            Utilisez Chrome, Edge ou Opera sur ordinateur, puis ouvrez cette page via
+            <code>http://localhost</code> ou en HTTPS. Le mode démo reste utilisable.
+          </span>
+        </div>
+
+        <div class="notice notice-error" id="error-banner" role="alert" hidden>
+          <span id="error-text"></span>
+          <button class="notice-close" id="error-close" type="button" aria-label="Fermer le message">×</button>
+        </div>
+
+        <div class="dashboard">
+          <!-- Mouvement : gyroscope, accéléromètre, orientation WebGL -->
+          <article class="card motion-card" aria-labelledby="motion-title">
+            <header class="card-head">
+              <div>
+                <p class="kicker">Gyroscope + accéléromètre</p>
+                <h2 id="motion-title">Mouvement</h2>
+              </div>
+              <div class="head-actions">
+                <span class="badge badge-cal" id="cal-badge" hidden>Recentrage…</span>
+                <button class="btn btn-small" id="btn-recenter" type="button" disabled>
+                  Recentrer
+                </button>
+              </div>
+            </header>
+
+            <div class="motion-body">
+              <div class="stage" id="gl-stage">
+                <canvas
+                  id="gl-canvas"
+                  aria-label="Aperçu 3D de l'orientation de la manette"
+                ></canvas>
+                <div class="stage-tag" aria-hidden="true">
+                  <span class="axis-key axis-x">X</span>
+                  <span class="axis-key axis-y">Y</span>
+                  <span class="axis-key axis-z">Z</span>
+                </div>
+                <p class="stage-hint">Orientation intégrée · quaternion</p>
+                <p class="stage-fallback" id="gl-fallback" hidden>
+                  WebGL n'est pas disponible : les valeurs des capteurs restent lisibles.
+                </p>
+              </div>
+
+              <div class="motion-readout">
+                <section class="sensor-group" aria-labelledby="gyro-title">
+                  <h3 id="gyro-title">Gyroscope <span>°/s</span></h3>
+                  <div class="axis-row">
+                    <span class="axis-badge axis-x">X</span>
+                    <div class="meter"><i id="gyro-bar-x" class="meter-fill"></i></div>
+                    <output id="gyro-x">—</output>
+                  </div>
+                  <div class="axis-row">
+                    <span class="axis-badge axis-y">Y</span>
+                    <div class="meter"><i id="gyro-bar-y" class="meter-fill meter-fill-y"></i></div>
+                    <output id="gyro-y">—</output>
+                  </div>
+                  <div class="axis-row">
+                    <span class="axis-badge axis-z">Z</span>
+                    <div class="meter"><i id="gyro-bar-z" class="meter-fill meter-fill-z"></i></div>
+                    <output id="gyro-z">—</output>
+                  </div>
+                </section>
+
+                <section class="sensor-group" aria-labelledby="accel-title">
+                  <h3 id="accel-title">Accéléromètre <span>g</span></h3>
+                  <div class="axis-row">
+                    <span class="axis-badge axis-x">X</span>
+                    <div class="meter"><i id="accel-bar-x" class="meter-fill"></i></div>
+                    <output id="accel-x">—</output>
+                  </div>
+                  <div class="axis-row">
+                    <span class="axis-badge axis-y">Y</span>
+                    <div class="meter"><i id="accel-bar-y" class="meter-fill meter-fill-y"></i></div>
+                    <output id="accel-y">—</output>
+                  </div>
+                  <div class="axis-row">
+                    <span class="axis-badge axis-z">Z</span>
+                    <div class="meter"><i id="accel-bar-z" class="meter-fill meter-fill-z"></i></div>
+                    <output id="accel-z">—</output>
+                  </div>
+                </section>
+
+                <div class="quaternion" aria-label="Quaternion d'orientation">
+                  <span class="quat-title">Quaternion</span>
+                  <dl class="quat-grid">
+                    <div><dt>X</dt><dd id="quat-x">0.000</dd></div>
+                    <div><dt>Y</dt><dd id="quat-y">0.000</dd></div>
+                    <div><dt>Z</dt><dd id="quat-z">0.000</dd></div>
+                    <div><dt>W</dt><dd id="quat-w">1.000</dd></div>
+                  </dl>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Toutes les entrées : boutons, sticks, gâchettes -->
+          <article class="card inputs-card" aria-labelledby="inputs-title">
+            <header class="card-head">
+              <div>
+                <p class="kicker">Boutons · sticks · gâchettes</p>
+                <h2 id="inputs-title">Entrées</h2>
+              </div>
+            </header>
+
+            <div class="inputs-top">
+              <div class="sticks-grid">
+                <div class="stick-wrap">
+                  <span class="mini-label">Stick gauche</span>
+                  <div class="stick" aria-hidden="true">
+                    <span class="stick-cross"></span>
+                    <span class="stick-dot" id="stick-left-dot"></span>
+                  </div>
+                  <output class="stick-val" id="stick-left-val">0.00 · 0.00</output>
+                </div>
+                <div class="stick-wrap">
+                  <span class="mini-label">Stick droit</span>
+                  <div class="stick" aria-hidden="true">
+                    <span class="stick-cross"></span>
+                    <span class="stick-dot" id="stick-right-dot"></span>
+                  </div>
+                  <output class="stick-val" id="stick-right-val">0.00 · 0.00</output>
+                </div>
+              </div>
+
+              <div class="triggers">
+                <div class="trigger-row">
+                  <span class="mini-label">L2</span>
+                  <div class="trigger-track"><i id="trigger-l2-fill" class="trigger-fill"></i></div>
+                  <output class="trigger-val" id="trigger-l2-val">0 %</output>
+                </div>
+                <div class="trigger-row">
+                  <span class="mini-label">R2</span>
+                  <div class="trigger-track"><i id="trigger-r2-fill" class="trigger-fill"></i></div>
+                  <output class="trigger-val" id="trigger-r2-val">0 %</output>
+                </div>
+                <p class="hint-line">Valeurs analogiques 0–255 et boutons numériques L2/R2.</p>
+              </div>
+            </div>
+
+            <div class="chip-groups">
+              <div class="chip-group">
+                <span class="group-label">Visage</span>
+                <div class="chips">
+                  <span class="chip" data-btn="triangle"><span class="glyph">△</span>Triangle</span>
+                  <span class="chip" data-btn="circle"><span class="glyph">○</span>Cercle</span>
+                  <span class="chip" data-btn="cross"><span class="glyph">✕</span>Croix</span>
+                  <span class="chip" data-btn="square"><span class="glyph">□</span>Carré</span>
+                </div>
+              </div>
+              <div class="chip-group">
+                <span class="group-label">Croix directionnelle</span>
+                <div class="chips">
+                  <span class="chip" data-btn="up"><span class="glyph">↑</span>Haut</span>
+                  <span class="chip" data-btn="right"><span class="glyph">→</span>Droite</span>
+                  <span class="chip" data-btn="down"><span class="glyph">↓</span>Bas</span>
+                  <span class="chip" data-btn="left"><span class="glyph">←</span>Gauche</span>
+                </div>
+              </div>
+              <div class="chip-group">
+                <span class="group-label">Épaules &amp; sticks</span>
+                <div class="chips">
+                  <span class="chip" data-btn="l1">L1</span>
+                  <span class="chip" data-btn="r1">R1</span>
+                  <span class="chip" data-btn="l2">L2</span>
+                  <span class="chip" data-btn="r2">R2</span>
+                  <span class="chip" data-btn="l3">L3</span>
+                  <span class="chip" data-btn="r3">R3</span>
+                </div>
+              </div>
+              <div class="chip-group">
+                <span class="group-label">Système</span>
+                <div class="chips">
+                  <span class="chip" data-btn="ps">PS</span>
+                  <span class="chip" data-btn="touchpad">Pavé tactile</span>
+                  <span class="chip" data-btn="create">Créer</span>
+                  <span class="chip" data-btn="options">Options</span>
+                  <span class="chip" data-btn="mute">Micro</span>
+                </div>
+              </div>
+              <div class="chip-group">
+                <span class="group-label">DualSense Edge <span class="optional">· si présents</span></span>
+                <div class="chips">
+                  <span class="chip" data-btn="fnLeft">Fn G</span>
+                  <span class="chip" data-btn="fnRight">Fn D</span>
+                  <span class="chip" data-btn="paddleLeft">Palette G</span>
+                  <span class="chip" data-btn="paddleRight">Palette D</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Pavé tactile -->
+          <article class="card touch-card" aria-labelledby="touch-title">
+            <header class="card-head">
+              <div>
+                <p class="kicker">Deux points · 1920 × 1080</p>
+                <h2 id="touch-title">Pavé tactile</h2>
+              </div>
+            </header>
+
+            <div class="touch-layout">
+              <div class="touch-canvas-wrap">
+                <canvas
+                  id="touch-canvas"
+                  aria-label="Position des points de contact sur le pavé tactile"
+                ></canvas>
+              </div>
+
+              <div class="touch-info">
+                <div class="touch-row" data-point="1">
+                  <span class="touch-dot touch-dot-1" aria-hidden="true"></span>
+                  <div class="touch-copy">
+                    <span class="mini-label">Point 1</span>
+                    <output class="touch-coords" id="touch-1-coords">—</output>
+                  </div>
+                  <span class="touch-state" id="touch-1-state">Libre</span>
+                </div>
+                <div class="touch-row" data-point="2">
+                  <span class="touch-dot touch-dot-2" aria-hidden="true"></span>
+                  <div class="touch-copy">
+                    <span class="mini-label">Point 2</span>
+                    <output class="touch-coords" id="touch-2-coords">—</output>
+                  </div>
+                  <span class="touch-state" id="touch-2-state">Libre</span>
+                </div>
+                <p class="hint-line">
+                  Un doigt actif s'affiche en turquoise, le second en ambre. Le clic du pavé
+                  tactile est le bouton « Pavé tactile » ci-contre.
+                </p>
+              </div>
+            </div>
+          </article>
+
+          <!-- Batterie et statut -->
+          <article class="card status-card" aria-labelledby="status-title">
+            <header class="card-head">
+              <div>
+                <p class="kicker">Batterie · liaison · audio</p>
+                <h2 id="status-title">Statut</h2>
+              </div>
+            </header>
+
+            <div class="battery">
+              <div class="battery-head">
+                <div class="battery-shell" aria-hidden="true">
+                  <div class="battery-level" id="battery-fill"></div>
+                </div>
+                <strong class="battery-value" id="battery-capacity">—</strong>
+                <span class="battery-status" id="battery-status">En attente</span>
+              </div>
+              <div class="battery-track" aria-hidden="true">
+                <i id="battery-bar"></i>
+              </div>
+            </div>
+
+            <dl class="stats">
+              <div class="stat">
+                <dt>Liaison</dt>
+                <dd id="stat-transport">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Trame</dt>
+                <dd id="stat-sequence">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Débit</dt>
+                <dd id="stat-rate">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Horloge capteur</dt>
+                <dd id="stat-clock">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Calibration gyro</dt>
+                <dd id="stat-calibration">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Casque</dt>
+                <dd id="stat-headphones">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Micro casque</dt>
+                <dd id="stat-microphone">—</dd>
+              </div>
+              <div class="stat">
+                <dt>Micro coupé</dt>
+                <dd id="stat-muted">—</dd>
+              </div>
+            </dl>
+          </article>
+
+          <!-- Mode d'emploi WebGL -->
+          <article class="card usage-card" aria-labelledby="usage-title">
+            <div class="usage-copy">
+              <p class="kicker">Briques réutilisables</p>
+              <h2 id="usage-title">Dans votre projet WebGL</h2>
+              <p>
+                Les modules <code>src/</code> sont des ES modules purs. Aucun paquet, aucun
+                build : copiez le dossier et importez-le.
+              </p>
+              <ul class="usage-list">
+                <li><code>report.js</code> — analyse des trames, boutons, sticks, tactile, capteurs.</li>
+                <li><code>motion.js</code> — quaternion, intégration gyroscopique, matrice WebGL.</li>
+                <li><code>processor.js</code> — recentrage, pas de temps, état enrichi.</li>
+                <li><code>dualsense.js</code> — connexion WebHID et calibration usine.</li>
+              </ul>
+            </div>
+            <div class="code-wrap">
+              <div class="code-bar" aria-hidden="true">
+                <span></span><span></span><span></span>
+                <em>app.js</em>
+              </div>
+              <pre><code>import {
+  DualSenseController,
+  requestDualSenseDevice,
+} from './src/index.js';
+
+const pad = new DualSenseController();
+
+pad.addEventListener('state', ({ detail }) =&gt; {
+  const { motion, orientation } = detail;
+  // motion.gyro : °/s · motion.accel : g
+  // orientation : quaternion { x, y, z, w }
+  drawWebGL(orientation); // ou quaternionToMat4(orientation)
+});
+
+const device = await requestDualSenseDevice();
+if (device) await pad.open(device);</code></pre>
+            </div>
+          </article>
+        </div>
+
+        <footer class="footer">
+          <p>
+            WebHID fonctionne dans Chromium desktop sur <code>localhost</code> ou en HTTPS.
+            Aucune donnée ne quitte cette page.
+          </p>
+          <p>DualSense · DualSense Edge · API HID 054c:0ce6 / 054c:0df2</p>
+        </footer>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

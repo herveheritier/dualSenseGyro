@@ -1,0 +1,11 @@
+{
+  "name": "dualsense-gyro-webhid",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Briques sans dépendance pour lire le gyroscope et toutes les entrées d'une manette DualSense via WebHID, avec interface de test WebGL.",
+  "scripts": {
+    "serve": "python3 -m http.server 8080",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
