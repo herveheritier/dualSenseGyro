@@ -12,6 +12,7 @@ import {
   SONY_VENDOR_ID,
 } from './constants.js';
 import { DualSenseProcessor } from './processor.js';
+import { detectOperatingSystem, getConnectionMethod } from './platform.js';
 import { createNominalCalibration, parseCalibrationReport } from './report.js';
 
 /** Vrai si le navigateur expose WebHID. */
@@ -82,12 +83,30 @@ export class DualSenseController extends EventTarget {
   constructor(options = {}) {
     super();
     this._processor = new DualSenseProcessor(options);
+    this._os = options.platform ?? detectOperatingSystem();
+    this._profile = getConnectionMethod(this._os);
     this._device = null;
     this._state = null;
     this._calibrationError = null;
+    this._fullModeRetried = false;
 
     this._onInputReport = (event) => this._handleInputReport(event);
     this._onHidDisconnect = (event) => this._handleHidDisconnect(event);
+  }
+
+  /** Système d'exploitation détecté (ou fourni par `options.platform`). */
+  get platform() {
+    return this._os;
+  }
+
+  /** Identifiant de la méthode de connexion choisie pour ce système. */
+  get method() {
+    return this._profile.id;
+  }
+
+  /** Libellé lisible de la méthode de connexion. */
+  get methodLabel() {
+    return this._profile.label;
   }
 
   get connected() {
@@ -151,10 +170,7 @@ export class DualSenseController extends EventTarget {
     let calibration = createNominalCalibration();
     this._calibrationError = null;
     try {
-      const view = await device.getFeatureReport(
-        REPORT_ID.CALIBRATION_FEATURE,
-        CALIBRATION_FEATURE_DATA_LENGTH + 1,
-      );
+      const view = await this._readCalibrationFeature(device);
       calibration = parseCalibrationReport(
         REPORT_ID.CALIBRATION_FEATURE,
         extractFeatureData(view),
@@ -167,14 +183,68 @@ export class DualSenseController extends EventTarget {
     this._processor.resetMotion();
     this._state = null;
     this._device = device;
+    this._fullModeRetried = false;
 
     device.addEventListener('inputreport', this._onInputReport);
     if (typeof navigator !== 'undefined' && navigator.hid) {
       navigator.hid.addEventListener('disconnect', this._onHidDisconnect);
     }
 
-    this._emit('connect', { device, calibration });
+    this._emit('connect', { device, calibration, platform: this._os, method: this._profile.id });
     return this;
+  }
+
+  /**
+   * Lit le feature report de calibration 0x05.
+   * Sous Windows et macOS, cette lecture active aussi le mode complet (0x31)
+   * d'une manette Bluetooth, car aucun pilote noyau ne le fait. Sous Linux,
+   * hid-playstation s'en charge déjà : la lecture ne sert qu'à la calibration.
+   */
+  async _readCalibrationFeature(device) {
+    const reportId = REPORT_ID.CALIBRATION_FEATURE;
+    const length = CALIBRATION_FEATURE_DATA_LENGTH + 1;
+    const canReceive = typeof device.receiveFeatureReport === 'function';
+    let lastError = null;
+
+    if (this._profile.activateFullMode && canReceive) {
+      try {
+        return await device.receiveFeatureReport(reportId);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    try {
+      return await device.getFeatureReport(reportId, length);
+    } catch (error) {
+      lastError = error;
+    }
+
+    if (canReceive) {
+      try {
+        return await device.receiveFeatureReport(reportId);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    throw lastError ?? new Error('Lecture du rapport de calibration 0x05 impossible.');
+  }
+
+  /** Demande le mode complet sans bloquer le flux (repli après un rapport réduit). */
+  _requestFullMode() {
+    const device = this._device;
+    if (!device) return;
+    const reportId = REPORT_ID.CALIBRATION_FEATURE;
+    try {
+      const request =
+        typeof device.receiveFeatureReport === 'function'
+          ? device.receiveFeatureReport(reportId)
+          : device.getFeatureReport(reportId, CALIBRATION_FEATURE_DATA_LENGTH + 1);
+      Promise.resolve(request).catch(() => {});
+    } catch {
+      // La manette reste en mode réduit : les boutons et sticks fonctionnent.
+    }
   }
 
   /** Ferme la manette et retire les écouteurs. */
@@ -212,6 +282,17 @@ export class DualSenseController extends EventTarget {
       return;
     }
     if (state === null) return;
+    // Manette Bluetooth encore en rapport réduit (sans gyroscope) sur un système
+    // sans pilote noyau : on retente une fois l'activation du mode complet.
+    if (
+      state.motion === null &&
+      state.transport === 'bluetooth-lite' &&
+      this._profile.activateFullMode &&
+      !this._fullModeRetried
+    ) {
+      this._fullModeRetried = true;
+      this._requestFullMode();
+    }
     this._state = state;
     this._emit('state', state);
   }
@@ -228,6 +309,7 @@ export class DualSenseController extends EventTarget {
     }
     this._device = null;
     this._state = null;
+    this._fullModeRetried = false;
     this._emit('disconnect', { device });
   }
 

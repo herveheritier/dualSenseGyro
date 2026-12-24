@@ -2,8 +2,9 @@
 
 Briques JavaScript réutilisables pour lire le **gyroscope**, l'**accéléromètre** et
 **toutes les entrées** d'une manette Sony DualSense (ou DualSense Edge) dans un
-navigateur, via **WebHID**. Le tout sans bibliothèque externe, sans build et sans
-serveur applicatif. Une page de test WebGL est incluse.
+navigateur, via **WebHID**, sous **Linux** et sous **Windows**. L'application
+détecte le système et choisit la méthode adaptée. Le tout sans bibliothèque
+externe, sans build et sans serveur applicatif. Une page de test WebGL est incluse.
 
 ## Démarrage rapide
 
@@ -92,6 +93,33 @@ passe par `/dev/input/event*`, mais WebHID ouvre un autre fichier, souvent rése
 - **Pilote noyau** : vérifiez `lsmod | grep playstation` et `dmesg | tail -30` après
   rebranchement. Le noyau Linux 5.12 ou plus est nécessaire.
 
+## Windows : méthode et dépannage
+
+Sous Windows, aucun pilote noyau ne lit la calibration ni ne bascule une manette
+Bluetooth en rapport complet. L'application détecte le système (`src/platform.js`) et
+utilise la **variante Windows** : à l'ouverture, elle lit le feature report `0x05`
+(`receiveFeatureReport`, repli sur `getFeatureReport`). Cette lecture active le mode
+complet (rapport `0x31`) et fournit la calibration usine. Sous Linux, `hid-playstation`
+fait déjà ce basculement ; l'application lit seulement la calibration. Si une manette
+Bluetooth Windows reste en rapport réduit (`0x01`, 9 octets, sans gyroscope),
+l'application retente une fois la lecture `0x05`.
+
+Aucune règle système ni droit administrateur n'est nécessaire sous Windows.
+
+### Si la manette ne s'ouvre pas ou reste sans gyroscope
+
+- **Liste vide ou « Failed to open the device »** : fermez Steam, DS4Windows et
+  HidHide (et tout autre outil ou onglet qui utilise la manette), puis débranchez-la
+  et rebranchez-la. Vérifiez aussi l'autorisation HID du site (icône du cadenas →
+  paramètres du site → appareils HID).
+- **« Bluetooth réduit » dans Type de liaison** : la manette n'a pas basculé en mode
+  complet. Éteignez-la (bouton PS maintenu environ 10 s), rallumez-la, ou supprimez
+  puis réappairez-la dans les paramètres Bluetooth de Windows, puis cliquez
+  **Connecter**.
+- **Câble** : utilisez un câble USB de données, pas un câble de charge seule.
+- **Navigateur** : Chrome ou Edge en contexte sécurisé (`http://localhost` ou HTTPS).
+- **macOS** : même méthode que Windows (lecture `0x05` pour le mode complet).
+
 ## Ce qui est lu
 
 | Famille | Détails |
@@ -120,7 +148,8 @@ src/
   report.js                      Analyse pure des trames et de la calibration, CRC32
   motion.js                      Quaternion, intégration gyroscopique, matrice 4×4
   processor.js                   Recentrage, pas de temps, état enrichi
-  dualsense.js                   Connexion WebHID, feature report 0x05, événements
+  platform.js                    Détection de l'OS et méthode de connexion (Linux/Windows)
+  dualsense.js                   Connexion WebHID, mode complet 0x05, événements
   simulator.js                   Générateur de rapports pour la démo et les tests
   index.js                       Point d'entrée : exporte toutes les briques
 tests/                           Tests Node sans dépendance (node:test)
@@ -151,7 +180,7 @@ pad.addEventListener('state', (event) => {
 });
 
 const device = await requestDualSenseDevice(); // à appeler depuis un clic
-if (device) await pad.open(device);
+if (device) await pad.open(device); // choisit la méthode Linux ou Windows toute seule
 
 // Plus tard
 pad.recenter(60); // recentre l'orientation et mesure le biais gyro
@@ -161,7 +190,9 @@ await pad.close();
 `DualSenseController` émet aussi `connect`, `disconnect` et `inputerror`
 (`detail = { error, reportId }`). `open()` lit le feature report de calibration
 `0x05` ; si cette lecture échoue, l'échelle nominale est utilisée et
-`controller.calibrationError` contient la cause.
+`controller.calibrationError` contient la cause. Le système est détecté
+automatiquement (`controller.platform`, `controller.method`) ou imposé avec
+`new DualSenseController({ platform: 'windows' })`.
 
 ### 2. Sans WebHID : vos propres trames
 
@@ -299,7 +330,7 @@ node --test tests/*.test.mjs
 ```
 
 Node.js 20 ou plus est nécessaire (`node:test`, `EventTarget`, `CustomEvent`).
-Aucun paquet n'est installé. Les 27 tests couvrent :
+Aucun paquet n'est installé. Les 32 tests couvrent :
 
 - l'analyse d'une capture USB neutre réelle et d'un rapport USB personnalisé ;
 - le d-pad, les 23 boutons, sticks, gâchettes, tactile, batterie et statut audio ;
@@ -308,7 +339,10 @@ Aucun paquet n'est installé. Les 27 tests couvrent :
 - l'intégration gyroscopique, les matrices, le recentrage, le rebouclage d'horloge ;
 - le simulateur (couverture de toutes les entrées, normes physiques) ;
 - le contrôleur WebHID avec un périphérique factice (ouverture, calibration, flux,
-  erreurs, recentrage, déconnexion, repli sans calibration).
+  erreurs, recentrage, déconnexion, repli sans calibration) ;
+- la détection de l'OS (Linux, Windows, macOS, Android) et les variantes de
+  connexion : `getFeatureReport` sous Linux, `receiveFeatureReport` (0x05) et repli
+  après rapport réduit sous Windows.
 
 ## Limites de la page de test
 

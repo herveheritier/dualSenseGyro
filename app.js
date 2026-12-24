@@ -11,6 +11,8 @@ import {
   TOUCHPAD_WIDTH,
   buildDemoInputReport,
   createNeutralInputData,
+  detectOperatingSystem,
+  getConnectionMethod,
   getGrantedDualSenseDevices,
   isDualSenseDevice,
   isWebHidSupported,
@@ -77,6 +79,7 @@ const els = {
   statHeadphones: $('stat-headphones'),
   statMicrophone: $('stat-microphone'),
   statMuted: $('stat-muted'),
+  statPlatform: $('stat-platform'),
 };
 
 const chips = [...document.querySelectorAll('.chip[data-btn]')].map((element) => ({
@@ -88,6 +91,10 @@ const TOUCH_COLORS = ['#4ee1d2', '#ffc66d'];
 const TOUCH_GLOWS = ['rgba(78, 225, 210,', 'rgba(255, 198, 109,'];
 const GYRO_BAR_MAX = 400; // °/s affichés pleine échelle
 const ACCEL_BAR_MAX = 2.5; // g affichés pleine échelle
+
+// L'application choisit la méthode de connexion selon le système détecté.
+const detectedOs = detectOperatingSystem();
+const connectionMethod = getConnectionMethod(detectedOs);
 
 const clamp = (value, min, max) => (value < min ? min : value > max ? max : value);
 
@@ -152,7 +159,13 @@ function explainError(error) {
         return "Le navigateur a bloqué l'ouverture de la boîte de dialogue : cliquez directement sur Connecter, sans lancer l'action par script.";
       }
       if (/open the device|failed to open/i.test(detail)) {
-        return `La manette est autorisée, mais le système n'a pas pu l'ouvrir${detail ? ` (${detail})` : ''}. Fermez les autres programmes qui l'utilisent (Steam, DS4Windows, autre onglet), débranchez-la puis rebranchez-la, et réessayez. Sous Linux, vérifiez les droits de /dev/hidraw* (règles udev).`;
+        const hint =
+          detectedOs === 'windows'
+            ? "Sous Windows, fermez Steam, DS4Windows et HidHide, puis débranchez et rebranchez la manette (ou vérifiez l'appairage Bluetooth)."
+            : detectedOs === 'linux'
+              ? 'Sous Linux, vérifiez les droits de /dev/hidraw* (règles udev).'
+              : 'Fermez les autres programmes qui utilisent la manette, puis rebranchez-la.';
+        return `La manette est autorisée, mais le système n'a pas pu l'ouvrir${detail ? ` (${detail})` : ''}. ${hint}`;
       }
       return `Accès à la manette refusé par le navigateur ou le système${detail ? ` (${detail})` : ''}. Vérifiez l'autorisation HID du site, fermez les autres programmes qui utilisent la manette, puis réessayez.`;
     }
@@ -236,7 +249,7 @@ function syncControls() {
 
 function ensureController() {
   if (controller) return controller;
-  controller = new DualSenseController();
+  controller = new DualSenseController({ platform: detectedOs });
 
   controller.addEventListener('connect', () => {
     resetRate();
@@ -728,6 +741,8 @@ function init() {
     els.glFallback.hidden = false;
     els.glFallback.textContent = `WebGL n'est pas disponible (${error.message}). Les valeurs des capteurs restent lisibles.`;
   }
+
+  setText(els.statPlatform, connectionMethod.label);
 
   if (!isWebHidSupported()) {
     els.browserWarning.hidden = false;
